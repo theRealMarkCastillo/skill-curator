@@ -10,7 +10,7 @@ The review rules are adapted from the background review and curator in [Hermes A
 
 - Claude Code, signed in
 - Python 3.9 or later, available as `python3`
-- macOS for the weekly run and notifications
+- For a scheduled run, either the Claude desktop app or macOS. See [Run it on a schedule](#3-run-it-on-a-schedule).
 
 ## Install
 
@@ -58,13 +58,45 @@ For each draft, Claude shows what would change and why, then asks you to approve
 
 Rejected suggestions are remembered, and the reviewer is told not to repeat them.
 
-**3. Turn on the weekly run**
+<a id="3-run-it-on-a-schedule"></a>
+**3. Run it on a schedule**
+
+Nothing is scheduled until you set it up. There are two ways to do it. Both run the same review on the same queue, so pick the one that suits how you work.
+
+| | Claude desktop app | macOS launchd |
+|---|---|---|
+| Runs when | The app is open and the Mac is awake. A missed run starts the next time you open the app. | At the set time, whether or not a Claude app is open. |
+| Results | A session in the app that lists the drafts | A Mac notification when drafts are waiting |
+| Sign-in | Uses the app's sign-in | May need a token in your Keychain; see [Signing in](#signing-in) |
+| Schedule | Any day and time, as often as you like | Once a week |
+
+*Option A: Claude desktop app*
+
+In a Code session in the desktop app, ask Claude to schedule it, for example:
+
+```
+Create a scheduled task for Fridays at 3 PM. Each run should:
+1. Read ~/.claude/plugins/installed_plugins.json and take the installPath of the skill-curator entry.
+2. Run: python3 "<installPath>/scripts/curator.py" run
+   Wait for it to finish. It can take a minute or more per session.
+3. Run the same script with: list
+4. Tell me how many drafts are waiting and what each one would change.
+Never approve, reject or edit a draft or a skill.
+```
+
+The task appears under **Scheduled** in the sidebar, where you can edit, pause or delete it. If a run stops to ask permission for the command, allow it. When a run reports drafts, go through them with `/skill-curator:drafts`.
+
+*Option B: macOS launchd*
 
 ```
 /skill-curator:setup
 ```
 
-The weekly run is off until you do this. The suggested time is Fridays at 3:12 PM. Your Mac shows a notification when drafts are waiting. The same command turns the run off, shows the status, and pins skills that must never be changed.
+This turns on a weekly background job. The suggested time is Fridays at 3:12 PM. Your Mac shows a notification when drafts are waiting. The same command turns the job off and shows its status.
+
+You don't need both. If both are on, only one review runs at a time: the second stops with "Another Skill Curator run is in progress" or finds nothing left in the queue.
+
+`/skill-curator:setup` also pins skills that must never be changed, whichever option you use.
 
 **Undo a change:** run `/skill-curator:drafts` and ask to undo the last change or a specific one.
 
@@ -108,22 +140,23 @@ The review rules are in `plugins/skill-curator/prompts/`.
 
 ## Troubleshooting
 
-**The weekly run says Claude Code isn't signed in.** This can happen when macOS starts Claude Code in the background. If `~/.skill-curator/log.txt` shows it, run these yourself in Terminal:
+<a id="signing-in"></a>
+**Signing in: the launchd run says Claude Code isn't signed in.** This can happen when macOS starts Claude Code in the background. A scheduled task in the desktop app doesn't have this problem. If `~/.skill-curator/log.txt` shows it, run these yourself in Terminal:
 
 ```
 claude setup-token
 security add-generic-password -a "$USER" -s skill-curator-token -w
 ```
 
-The first prints a long-lived token. The second asks for it and stores it in your Keychain, where the weekly run reads it. Never put the token in this repo.
+The first prints a long-lived token. The second asks for it and stores it in your Keychain, where the launchd run reads it. Never put the token in this repo.
 
 **No drafts appeared.** That's normal for sessions without corrections or reusable techniques. `~/.skill-curator/log.txt` shows what was reviewed and why any suggestion was dropped.
 
-**The weekly run failed without a log entry.** Check `~/.skill-curator/weekly-errors.txt`.
+**The launchd run failed without a log entry.** Check `~/.skill-curator/weekly-errors.txt`.
 
 ## Uninstall
 
-1. Turn off the weekly run with `/skill-curator:setup`.
+1. Turn off the schedule: delete the task under **Scheduled** in the desktop app, or turn off the launchd job with `/skill-curator:setup`.
 2. Run `claude plugin uninstall skill-curator`.
 3. Delete `~/.skill-curator` if you no longer want the drafts, backups and history.
 

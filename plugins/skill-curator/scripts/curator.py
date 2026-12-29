@@ -50,6 +50,13 @@ def read_json(path, default):
         return default
 
 
+def read_line(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip() or "/nonexistent"
+    except OSError:
+        return "/nonexistent"
+
+
 def write_text(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +110,17 @@ def lock():
         yield
 
 
+def record_root(root):
+    """Remember where the plugin lives, for the launchd job. Keep in step with hook.py.
+
+    The desktop app runs the plugin from a per-session copy that can vanish, so only the installed
+    copy (under the Claude config folder) may replace a recorded root that still works."""
+    old = Path(read_line(HOME / "plugin-root"))
+    installed = (CLAUDE_DIR / "plugins").resolve() in Path(root).resolve().parents
+    if installed or not (old / "scripts" / "curator.py").is_file():
+        write_text(HOME / "plugin-root", str(Path(root).resolve() if installed else root))
+
+
 # ---------- skills ----------
 
 def own_skills():
@@ -122,7 +140,9 @@ def own_skills():
 
 
 def split_front(text):
-    m = re.match(r"---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)\Z", text)
+    # The closing --- must be exactly that, alone on its line. Parsers differ on anything looser
+    # ("--- ", "---x"), and a line we took for the end could hide keys from this check.
+    m = re.match(r"---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|\Z)([\s\S]*)\Z", text)
     if not m:
         raise Problem("SKILL.md has no frontmatter")
     blocks, key = {}, None  # raw text per top-level key; enough to compare without a YAML parser
@@ -133,9 +153,14 @@ def split_front(text):
             if key in blocks:
                 raise Problem("frontmatter repeats the key " + key)
             blocks[key] = line
-        elif key:
+        elif not line.strip() or line.startswith("#"):
+            if key:
+                blocks[key] += "\n" + line
+        # Only indented lines and list items can continue a value. Anything else at the left margin
+        # could be a key in a form we don't read ("quoted": x, ? explicit), so it is refused.
+        elif key and (line[0] in " \t" or line == "-" or line.startswith("- ")):
             blocks[key] += "\n" + line
-        elif line.strip():
+        else:
             raise Problem("frontmatter could not be read")
     return blocks, m.group(2)
 
@@ -454,7 +479,13 @@ def curate(use_model=True):
         if len(s["text"]) < room:
             room -= len(s["text"])
             data.append("<skill name=%s has_files=%s>\n%s\n</skill>" % (json.dumps(n), str(s["has_files"]).lower(), redact(s["text"])))
-    result = ask("curate.md", "SKILLS:\n" + "\n".join(data), CURATE_SCHEMA)
+    try:
+        result = ask("curate.md", "SKILLS:\n" + "\n".join(data), CURATE_SCHEMA)
+    except AuthProblem:
+        raise
+    except Problem as e:  # the session reviews are already saved; don't let this hide them
+        log("The merge check was skipped: %s" % e)
+        return
     for m in result.get("merges", [])[:2]:
         try:
             into, absorbs = m["into"], sorted(set(m["absorbs"]))
@@ -631,7 +662,12 @@ RUNNER = """#!/bin/sh
 H="${SKILL_CURATOR_HOME:-$HOME/.skill-curator}"
 # Optional sign-in token from the macOS Keychain; see 'Signing in' in the README.
 T=$(/usr/bin/security find-generic-password -s skill-curator-token -w 2>/dev/null) && [ -n "$T" ] && export CLAUDE_CODE_OAUTH_TOKEN="$T"
-exec "$SKILL_CURATOR_PYTHON" "$(cat "$H/plugin-root")/scripts/curator.py" run --notify
+R=$(cat "$H/plugin-root" 2>/dev/null)
+if [ ! -f "$R/scripts/curator.py" ]; then
+  echo "Skill Curator: the plugin was not found at '$R'. Run /skill-curator:setup again to turn the weekly run back on." >&2
+  exit 1
+fi
+exec "$SKILL_CURATOR_PYTHON" "$R/scripts/curator.py" run --notify
 """
 
 
@@ -662,7 +698,7 @@ def cmd_schedule(a):
     c = read_json(HOME / "config.json", {})
     c["claude_path"] = claude
     write_json(HOME / "config.json", c)
-    write_text(HOME / "plugin-root", str(PLUGIN))
+    record_root(PLUGIN)
     write_text(HOME / "weekly.sh", RUNNER)
     write_text(AGENT_PLIST, plist)
     dom = "gui/%d" % os.getuid()
@@ -677,6 +713,7 @@ def main():
     os.umask(0o077)
     for d in ("queue", "drafts", "history", "backups"):
         (HOME / d).mkdir(parents=True, exist_ok=True)
+    os.chmod(HOME, 0o700)  # older versions, and launchd, could leave it readable by other users
     ap = argparse.ArgumentParser(prog="curator.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status").set_defaults(fn=cmd_status)

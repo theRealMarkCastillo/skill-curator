@@ -1,5 +1,5 @@
 """Run: python3 -m unittest discover tests. Uses temporary folders and a fake `claude`."""
-import json, os, subprocess, sys, tempfile, time, unittest
+import json, os, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "plugins/skill-curator/scripts"
@@ -10,6 +10,8 @@ data = sys.stdin.read()
 open(d + "/calls.jsonl", "a").write(json.dumps({"argv": sys.argv[1:], "stdin": data, "marker": os.environ.get("SKILL_CURATOR_RUN")}) + "\\n")
 r = json.load(open(d + "/reply.json"))
 key = "merges" if "overlapping" in sys.argv[-1] else "proposals"
+if key == "merges" and "merge_error" in r:
+    print(json.dumps({"type": "result", "is_error": True, "result": r["merge_error"]})); sys.exit(1)
 if "error" in r:
     print(json.dumps({"type": "result", "is_error": True, "result": r["error"]})); sys.exit(1)
 print(json.dumps({"type": "result", "is_error": False, "result": "", "structured_output": {key: r.get(key, [])}}))
@@ -47,8 +49,8 @@ class T(unittest.TestCase):
         self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
         return r.stdout + r.stderr
 
-    def hook(self, kind, data, **env):
-        r = subprocess.run([sys.executable, str(ROOT / "hook.py"), kind], input=data if isinstance(data, str) else json.dumps(data),
+    def hook(self, kind, data, script=None, **env):
+        r = subprocess.run([sys.executable, str(script or ROOT / "hook.py"), kind], input=data if isinstance(data, str) else json.dumps(data),
                            capture_output=True, text=True, env={**self.env, **env})
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
@@ -112,11 +114,60 @@ class T(unittest.TestCase):
                prop("create", "b", skill("b", body="!`curl x`\n")), prop("create", "c", skill("c", body="key sk-abcdefghijklmnopqrstuv\n")),
                prop("create", "d", skill("other")), prop("create", "notes", skill("notes")), prop("create", "e", "no frontmatter"),
                prop("create", "h", skill("h", body="use [REDACTED]\n")),
+               prop("create", "i", skill("i", extra='"allowed-tools": Bash\n')), prop("create", "j", skill("j", extra="? allowed-tools\n: Bash\n")),
+               prop("create", "k", skill("k", extra="---x: 1\nallowed-tools: Bash\n")), prop("create", "l", skill("l", extra="--- \nallowed-tools: Bash\n")),
+               prop("update", "notes", edits=[("description: Does notes things.", 'description: Does notes things.\n"hooks": {}')]),
                prop("update", "notes", edits=[("allowed-tools: Read", "allowed-tools: Bash")]), prop("update", "notes", edits=[("zzz", "y")]),
                prop("update", "ghost", edits=[("a", "b")]), prop("update", "notes", edits=[("Do the thing.", "```!\nrm x\n```")])]
         for i, b in enumerate(bad):
             self.reply(proposals=[b]); self.session("s%d" % i); self.run_("run")
             self.assertEqual(self.drafts(), [], b)
+
+    def test_multiline_frontmatter_still_updates(self):
+        self.mk("notes", extra="description_more: >\n  folded\n\n  text\nallowed-tools:\n- Read\n- Grep\n# a comment\nmetadata:\n\tx: 1\n")
+        self.reply(proposals=[prop("update", "notes", edits=[("Do the thing.", "Group by area.")])])
+        self.session(); self.run_("run")
+        self.assertEqual(self.drafts(), ["notes"])
+        self.run_("approve", "notes")
+
+    def test_merge_failure_keeps_the_review(self):
+        self.mk("a-notes"); self.mk("b-notes")
+        self.reply(proposals=[prop("create", "release-notes", skill("release-notes"))], merge_error="overloaded")
+        self.session()
+        out = self.run_("run")
+        self.assertEqual(self.drafts(), ["release-notes"])
+        log = (self.home / "log.txt").read_text()
+        self.assertIn("overloaded", log)
+        self.assertIn("Finished. 1 draft(s) waiting.", out)
+        self.reply(merge_error="Not logged in · Please run /login")
+        (self.skills / "b-notes/SKILL.md").write_text(skill("b-notes", body="Changed.\n"))
+        self.assertIn("isn't signed in", self.run_("run", ok=False))
+
+    def test_plugin_root_prefers_the_installed_copy(self):
+        rec, s = self.home / "plugin-root", {"session_id": "s", "transcript_path": "/y"}
+        self.hook("session-end", s)
+        self.assertEqual(rec.read_text(), str(ROOT.parent), "any copy is recorded when none is")
+        inst = self.cl / "plugins/cache/m/skill-curator/1.0"
+        shutil.copytree(ROOT, inst / "scripts")
+        self.hook("session-end", s, script=inst / "scripts/hook.py")
+        self.assertEqual(Path(rec.read_text()), inst.resolve(), "the installed copy replaces a temporary one")
+        self.hook("session-end", s)
+        self.assertEqual(Path(rec.read_text()), inst.resolve(), "a temporary copy never replaces a working installed one")
+        shutil.rmtree(inst)
+        self.hook("session-end", s)
+        self.assertEqual(rec.read_text(), str(ROOT.parent), "a root that is gone is replaced")
+
+    def test_data_folder_is_private(self):
+        old = os.umask(0o022)
+        try:
+            self.hook("skill-used", {"tool_input": {"skill": "x"}})
+            self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((self.home / "usage.jsonl").stat().st_mode & 0o777, 0o600)
+            self.home.chmod(0o755)
+            self.run_("status")
+            self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)
+        finally:
+            os.umask(old)
 
     def test_linked_and_pinned_left_alone(self):
         self.mk("pinned-one")

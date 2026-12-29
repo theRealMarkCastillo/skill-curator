@@ -9,16 +9,36 @@ import time
 HOME = os.path.expanduser(os.environ.get("SKILL_CURATOR_HOME", "~/.skill-curator"))
 
 
+def record_root():
+    """Lets the launchd job survive plugin updates. Keep in step with record_root in curator.py.
+
+    The desktop app runs the plugin from a per-session copy that can vanish, so only the installed
+    copy (under the Claude config folder) may replace a recorded root that still works."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    real = os.path.realpath(root)
+    plugins = os.path.join(os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))), "plugins", "")
+    rec = os.path.join(HOME, "plugin-root")
+    try:
+        with open(rec) as f:
+            old = f.read().strip() or "/nonexistent"
+    except OSError:
+        old = "/nonexistent"
+    installed = real.startswith(plugins)
+    if installed or not os.path.isfile(os.path.join(old, "scripts", "curator.py")):
+        with open(rec + ".tmp", "w") as f:
+            f.write(real if installed else root)
+        os.replace(rec + ".tmp", rec)
+
+
 def main():
     if os.environ.get("SKILL_CURATOR_RUN"):  # our own reviewer: never review the reviewer
         return
     data = json.load(sys.stdin)
-    os.makedirs(os.path.join(HOME, "queue"), mode=0o700, exist_ok=True)
+    os.umask(0o077)  # the data folder and everything in it stay private to the user
+    os.makedirs(os.path.join(HOME, "queue"), exist_ok=True)
     now = time.time()
     if sys.argv[1] == "session-end":
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(HOME, "plugin-root"), "w") as f:  # lets the weekly job survive plugin updates
-            f.write(root)
+        record_root()
         sid, path = data.get("session_id", ""), data.get("transcript_path", "")
         if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid) and path:
             item = {"session_id": sid, "transcript": path, "cwd": data.get("cwd", ""), "queued_at": now}
