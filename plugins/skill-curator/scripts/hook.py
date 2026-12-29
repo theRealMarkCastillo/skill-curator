@@ -12,18 +12,25 @@ HOME = os.path.expanduser(os.environ.get("SKILL_CURATOR_HOME", "~/.skill-curator
 def record_root():
     """Lets the launchd job survive plugin updates. Keep in step with record_root in curator.py.
 
-    The desktop app runs the plugin from a per-session copy that can vanish, so only the installed
-    copy (under the Claude config folder) may replace a recorded root that still works."""
+    The desktop app runs the plugin from a per-session copy that can vanish, so only an installed
+    copy may replace a recorded root that still works. Installed means inside Claude Code's plugins
+    folder, or inside a folder it installs from (a marketplace added from a local path)."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     real = os.path.realpath(root)
-    plugins = os.path.join(os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))), "plugins", "")
+    plugins = os.path.join(os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))), "plugins")
+    homes = [plugins]
+    try:
+        with open(os.path.join(plugins, "known_marketplaces.json")) as f:
+            homes += [m["installLocation"] for m in json.load(f).values() if isinstance(m, dict) and m.get("installLocation")]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    installed = any(real.startswith(os.path.join(os.path.realpath(str(h)), "")) for h in homes)
     rec = os.path.join(HOME, "plugin-root")
     try:
         with open(rec) as f:
             old = f.read().strip() or "/nonexistent"
     except OSError:
         old = "/nonexistent"
-    installed = real.startswith(plugins)
     if installed or not os.path.isfile(os.path.join(old, "scripts", "curator.py")):
         with open(rec + ".tmp", "w") as f:
             f.write(real if installed else root)

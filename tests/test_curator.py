@@ -157,6 +157,23 @@ class T(unittest.TestCase):
         self.hook("session-end", s)
         self.assertEqual(rec.read_text(), str(ROOT.parent), "a root that is gone is replaced")
 
+    def test_plugin_root_accepts_a_local_folder_install(self):
+        rec, s, repo = self.home / "plugin-root", {"session_id": "s", "transcript_path": "/y"}, ROOT.parent.resolve()
+        inst = self.cl / "plugins/cache/m/skill-curator/1.0"
+        shutil.copytree(ROOT, inst / "scripts")
+        self.hook("session-end", s, script=inst / "scripts/hook.py")
+        self.hook("session-end", s)
+        self.assertEqual(Path(rec.read_text()), inst.resolve(), "an unknown folder is still treated as temporary")
+        (self.cl / "plugins/known_marketplaces.json").write_text(json.dumps({
+            "broken": "x", "remote": {"installLocation": str(self.cl / "plugins/marketplaces/remote")},
+            "local": {"source": {"source": "directory"}, "installLocation": str(repo.parent.parent)}}))
+        self.hook("session-end", s)
+        self.assertEqual(Path(rec.read_text()), repo, "a folder that Claude Code installs from counts as installed")
+        rec.write_text(str(inst))
+        code = "import sys; sys.path.insert(0, %r); import curator; curator.record_root(curator.PLUGIN)" % str(ROOT)
+        subprocess.run([sys.executable, "-c", code], check=True, env=self.env)
+        self.assertEqual(Path(rec.read_text()), repo, "curator.py agrees with hook.py")
+
     def test_data_folder_is_private(self):
         old = os.umask(0o022)
         try:

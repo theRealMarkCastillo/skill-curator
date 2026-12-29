@@ -121,12 +121,17 @@ def lock():
 def record_root(root):
     """Remember where the plugin lives, for the launchd job. Keep in step with hook.py.
 
-    The desktop app runs the plugin from a per-session copy that can vanish, so only the installed
-    copy (under the Claude config folder) may replace a recorded root that still works."""
+    The desktop app runs the plugin from a per-session copy that can vanish, so only an installed
+    copy may replace a recorded root that still works. Installed means inside Claude Code's plugins
+    folder, or inside a folder it installs from (a marketplace added from a local path)."""
+    real, plugins = Path(root).resolve(), CLAUDE_DIR / "plugins"
+    markets = read_json(plugins / "known_marketplaces.json", {})
+    homes = [plugins] + [m["installLocation"] for m in (markets.values() if isinstance(markets, dict) else [])
+                         if isinstance(m, dict) and m.get("installLocation")]
+    installed = any(Path(str(h)).resolve() in real.parents for h in homes)
     old = Path(read_line(HOME / "plugin-root"))
-    installed = (CLAUDE_DIR / "plugins").resolve() in Path(root).resolve().parents
     if installed or not (old / "scripts" / "curator.py").is_file():
-        write_text(HOME / "plugin-root", str(Path(root).resolve() if installed else root))
+        write_text(HOME / "plugin-root", str(real if installed else root))
 
 
 # ---------- skills ----------
