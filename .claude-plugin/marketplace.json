@@ -1,0 +1,12 @@
+{
+  "name": "skill-curator-local",
+  "owner": { "name": "Mark Castillo" },
+  "description": "Local marketplace for the skill-curator plugin",
+  "plugins": [
+    {
+      "name": "skill-curator",
+      "source": "./plugins/skill-curator",
+      "description": "Drafts skill updates from your Claude Code sessions for you to approve"
+    }
+  ]
+}

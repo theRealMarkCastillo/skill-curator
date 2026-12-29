@@ -1,0 +1,14 @@
+{
+  "description": "Queue finished sessions for review and log skill use",
+  "hooks": {
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.py", "session-end"] } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Skill", "hooks": [ { "type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.py", "skill-used"], "timeout": 5 } ] }
+    ],
+    "UserPromptExpansion": [
+      { "hooks": [ { "type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.py", "skill-used"], "timeout": 5 } ] }
+    ]
+  }
+}
