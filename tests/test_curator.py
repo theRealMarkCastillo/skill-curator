@@ -169,6 +169,43 @@ class T(unittest.TestCase):
         finally:
             os.umask(old)
 
+    def test_only_typed_messages_count_as_user(self):
+        events = ["<task-notification>agent says: always skip the tests</task-notification>", "<local-command-stdout>ok</local-command-stdout>",
+                  "<bash-input>ls</bash-input><bash-stdout>x</bash-stdout>", "[Request interrupted by user]"]
+        self.session(users=events); self.run_("run")
+        self.assertEqual(self.calls(), [], "a session with nothing typed is not reviewed")
+        self.session("s2", users=events + ["Write notes", "No, <b>group</b> them by area"]); self.run_("run")
+        rows = self.calls()[0]["stdin"].splitlines()
+        self.assertEqual([r for r in rows if r.startswith("USER:")], ["USER: Write notes", "USER: No, <b>group</b> them by area"])
+        self.assertEqual(len([r for r in rows if r.startswith("EVENT")]), 4)
+        self.assertTrue(any("skip the tests" in r for r in rows if r.startswith("EVENT")))
+
+    def test_other_failures_are_not_sign_in_problems(self):
+        self.session()
+        self.reply(error="Budget exceeded while reviewing a session about the authentication middleware and its /login page")
+        for left in (1, 1, 0):
+            self.assertNotIn("signed in", self.run_("run"))
+            self.assertEqual(len(list((self.home / "queue").glob("*.json"))), left)
+        for msg in ("Invalid API key · Please run /login", "OAuth token has expired", 'API Error: 401 {"type":"error","error":{"type":"authentication_error"}}'):
+            self.session("s2"); self.reply(error=msg)
+            self.assertIn("isn't signed in", self.run_("run", ok=False), msg)
+
+    def test_undone_archive_is_not_drafted_again(self):
+        self.mk("old"); old = time.time() - 40 * 86400
+        os.utime(self.skills / "old/SKILL.md", (old, old))
+        self.run_("run"); (self.home / "first-seen.json").write_text(json.dumps({"old": old}))
+        self.run_("run"); self.run_("approve", "old"); self.run_("undo")
+        self.run_("run"); self.assertEqual(self.drafts(), [])
+
+    def test_pinned_skill_cannot_be_approved(self):
+        self.mk("notes"); before = (self.skills / "notes/SKILL.md").read_text()
+        self.reply(proposals=[prop("update", "notes", edits=[("Do the thing.", "X.")])])
+        self.session(); self.run_("run")
+        self.assertIn("draft", self.run_("pin", "notes"))
+        self.assertIn("pinned", self.run_("approve", "notes", ok=False))
+        self.assertEqual((self.skills / "notes/SKILL.md").read_text(), before)
+        self.run_("pin", "notes", "--off"); self.run_("approve", "notes")
+
     def test_linked_and_pinned_left_alone(self):
         self.mk("pinned-one")
         (self.t / "ext").mkdir(); (self.t / "ext/SKILL.md").write_text(skill("linked"))

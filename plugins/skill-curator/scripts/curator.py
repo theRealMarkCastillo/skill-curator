@@ -37,6 +37,14 @@ SECRET_KV = re.compile(r"(?i)\b([\w-]*(?:password|passwd|secret|api[_-]?key|acce
 RISKY = re.compile(r"https?://\S+|\bsudo\b|\brm\s+-\w*[rf]|\bcurl\b|\bwget\b|\beval\b|--dangerously\S*|--no-verify|chmod\s+777")
 
 
+# Text that Claude Code puts in a user turn but the user did not type as a message: subagent reports,
+# command output, scheduled-task prompts and the like. They all open with a hyphenated tag.
+EVENT = re.compile(r"<[a-z]+(?:-[a-z]+)+[\s>]|\[Request interrupted")
+# Claude Code's own one-line sign-in errors. Kept narrow: a failed review of a session that merely
+# talks about authentication must not look like one.
+AUTH = re.compile(r"not logged in|run /login|invalid api key|authentication_error|oauth token (?:has )?(?:expired|been revoked|revoked)", re.I)
+
+
 class Problem(Exception):
     """An expected failure whose message is meant for the user."""
 
@@ -236,6 +244,9 @@ def digest(path, cap=110000):
                         elif e.get("isCompactSummary"):
                             rows.append((1, "SUMMARY OF EARLIER TURNS: " + clip(t, 4000)))
                             continue
+                        elif EVENT.match(t):
+                            rows.append((1, "EVENT (not typed by the user): " + clip(t, 600)))
+                            continue
                         else:
                             users += 1
                         rows.append((0, "USER: " + clip(t, 2500)))
@@ -303,7 +314,7 @@ def ask(prompt_file, data, schema):
         out = next((x for x in reversed(out) if isinstance(x, dict) and x.get("type") == "result"), {})
     said = str(out.get("result") or "") + r.stderr + ("" if out else r.stdout)
     if r.returncode or out.get("is_error") or not isinstance(out.get("structured_output"), dict):
-        if re.search(r"not logged in|/login|authenticat|oauth token", said, re.I):
+        if len(said.strip()) < 500 and AUTH.search(said):
             raise AuthProblem("Claude Code isn't signed in for this run. See 'Signing in' in the README.")
         raise Problem("the reviewer failed: " + clip(redact(said.strip()) or "no output", 300))
     return out["structured_output"]
@@ -552,6 +563,8 @@ def cmd_approve(a):
     d = get_draft(a.id)
     names = [d["name"], *d.get("absorbs", [])]
     for n in names:
+        if n in config()["pinned"]:
+            raise Problem("%s is pinned, so nothing was applied. Reject the draft, or unpin the skill first: pin %s --off" % (n, n))
         if (SKILLS / n).is_symlink():
             raise Problem("%s is a linked folder that another tool manages, so it was left alone." % n)
     target = SKILLS / d["name"]
@@ -610,6 +623,9 @@ def cmd_undo(a):
             shutil.move(str(SKILLS / n), str(aside / n))
         if n in h["existed"]:
             shutil.copytree(HOME / "backups" / h["id"] / n, SKILLS / n, symlinks=True)
+    first = read_json(HOME / "first-seen.json", {})  # restart the archive clock, or the next run drafts it again
+    first.update({n: time.time() for n in h["existed"]})
+    write_json(HOME / "first-seen.json", first)
     h["undone"] = True
     write_json(HOME / "history" / (h["id"] + ".json"), h)
     print("Reversed: %s %s" % (h["action"], h["names"][0]))
@@ -646,6 +662,9 @@ def cmd_pin(a):
     c["pinned"] = sorted(pins)
     write_json(HOME / "config.json", c)
     print("Pinned: " + (", ".join(c["pinned"]) or "none"))
+    waiting = sorted(i for i, d in drafts().items() if a.name in touches(d))
+    if waiting and not a.off:
+        print("A draft that changes %s is waiting (%s). It can't be approved while the skill is pinned; reject it to clear it." % (a.name, ", ".join(waiting)))
 
 
 def cmd_status(_):
