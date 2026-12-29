@@ -1,7 +1,7 @@
 {
   "name": "skill-curator",
   "displayName": "Skill Curator",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Reviews finished Claude Code sessions and drafts new or improved skills for you to approve. Never changes a skill without your say-so.",
   "author": { "name": "Mark Castillo" },
   "keywords": ["skills", "curation", "learning"]
