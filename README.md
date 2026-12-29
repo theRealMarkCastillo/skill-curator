@@ -1,57 +1,137 @@
 # Skill Curator
 
-Reviews your finished Claude Code sessions and drafts new or improved skills. **It only drafts.** A skill changes when you approve it, and every change can be undone. The review rules are adapted from Hermes Agent's background review and curator.
+A Claude Code plugin that learns from your finished sessions. It drafts new skills, edits, merges and archives for you to review.
+
+**It only drafts.** A skill changes when you approve it, and you can undo every change.
+
+The review rules are adapted from the background review and curator in [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+
+## Requirements
+
+- Claude Code, signed in
+- Python 3.9 or later, available as `python3`
+- macOS for the weekly run and notifications
 
 ## Install
 
-Requires macOS, Python 3.9 or later, and a current Claude Code. Keep this folder somewhere permanent, then run these from inside it:
+From GitHub (you need access to this repo while it's private):
 
 ```
+claude plugin marketplace add theRealMarkCastillo/skill-curator
+claude plugin install skill-curator@skill-curator-local
+```
+
+Or from a local copy, which is better if you plan to edit it. Claude Code runs the plugin from this folder, so keep it in place:
+
+```
+cd ~/git/skill-curator
 claude plugin marketplace add "$PWD"
 claude plugin install skill-curator@skill-curator-local
 ```
 
-Restart Claude Code, then try it on last week's sessions:
+Use one or the other, not both. Restart Claude Code afterwards.
+
+## Use it
+
+**1. Review recent sessions**
 
 ```
 /skill-curator:run 7
+```
+
+This looks back 7 days and reviews up to 10 sessions. Later, `/skill-curator:run` without a number reviews only the sessions queued since the last run.
+
+**2. Go through the drafts**
+
+```
 /skill-curator:drafts
 ```
 
-When you're happy with the drafts, turn on the weekly run with `/skill-curator:setup`.
+For each draft, Claude shows what would change and why, then asks you to approve or reject it.
+
+| Draft | Suggested when | If you approve |
+|---|---|---|
+| Create | A session shows a procedure you're likely to repeat, and no skill covers it | The new skill is added |
+| Update | You corrected Claude, or a skill was wrong or incomplete | Only the lines shown change |
+| Merge | Two or more skills do the same job | One skill is rewritten to cover them; the others are archived |
+| Archive | A skill hasn't been used or changed for 30 days | It moves to a backup folder |
+
+Rejected suggestions are remembered, and the reviewer is told not to repeat them.
+
+**3. Turn on the weekly run**
+
+```
+/skill-curator:setup
+```
+
+The weekly run is off until you do this. The suggested time is Fridays at 3:12 PM. Your Mac shows a notification when drafts are waiting. The same command turns the run off, shows the status, and pins skills that must never be changed.
+
+**Undo a change:** run `/skill-curator:drafts` and ask to undo the last change or a specific one.
 
 ## How it works
 
-1. When a session ends, a hook adds its transcript to a queue.
-2. The weekly run sends a shortened copy of each queued session to Claude, with your personal skills. This reviewer has no tools, so it can only return text.
-3. A script checks each suggestion and saves it as a draft.
-4. It also drafts merges for overlapping skills, and archives for skills not used or changed in 30 days.
-5. You approve or reject each draft with `/skill-curator:drafts`.
+1. When a session ends, a hook adds its transcript to a queue. Another hook logs which skills you use.
+2. A run sends a shortened copy of each queued session to Claude, along with your personal skills. This reviewer has no tools, so it can only return text.
+3. A script checks each suggestion and saves the valid ones as drafts.
+4. The run then looks for skills to merge or archive.
 
-## What it can touch
+The 30-day archive clock starts when the plugin first sees a skill, so expect no archive drafts in the first month.
+
+## What it can change
 
 - Only skills stored directly in `~/.claude/skills`. Plugin skills, project skills and linked folders are left alone.
 - A draft can't add commands that run when a skill loads, change a skill's permissions, or include anything that looks like a secret.
-- Skills you pin are never drafted against.
+- If a skill changes after its draft was made, the draft is refused rather than overwriting your edit.
 
 ## Privacy and usage
 
 - Session text goes to Claude through your own Claude Code sign-in. Common secret formats are removed first, but this can't catch everything.
-- Reviews count toward your Claude plan or API credit. Limits are in `~/.skill-curator/config.json`: `model` (default `sonnet`), `max_sessions_per_run` (10) and `max_budget_usd_per_call` (1.0).
+- Reviews count toward your Claude plan or API credit.
+- Drafts, backups, history and logs stay on your computer in `~/.skill-curator`, outside this repo.
 
-## Signing in
+## Settings
 
-On some Macs, Claude Code reports "Not logged in" when macOS starts it in the background. If `~/.skill-curator/log.txt` shows that, run these yourself in Terminal:
+Create or edit `~/.skill-curator/config.json`. Defaults:
+
+```json
+{
+  "model": "sonnet",
+  "max_sessions_per_run": 10,
+  "max_budget_usd_per_call": 1.0,
+  "min_user_messages": 2,
+  "archive_after_days": 30,
+  "pinned": []
+}
+```
+
+The review rules are in `plugins/skill-curator/prompts/`.
+
+## Troubleshooting
+
+**The weekly run says Claude Code isn't signed in.** This can happen when macOS starts Claude Code in the background. If `~/.skill-curator/log.txt` shows it, run these yourself in Terminal:
 
 ```
 claude setup-token
 security add-generic-password -a "$USER" -s skill-curator-token -w
 ```
 
-The first prints a long-lived token. The second asks for it and stores it in your Keychain, where the weekly run reads it.
+The first prints a long-lived token. The second asks for it and stores it in your Keychain, where the weekly run reads it. Never put the token in this repo.
 
-## Undo and uninstall
+**No drafts appeared.** That's normal for sessions without corrections or reusable techniques. `~/.skill-curator/log.txt` shows what was reviewed and why any suggestion was dropped.
 
-- `/skill-curator:drafts` can undo any approved change.
-- Before uninstalling, turn off the weekly run with `/skill-curator:setup`, then run `claude plugin uninstall skill-curator`.
-- Drafts, backups and history stay in `~/.skill-curator` until you delete that folder.
+**The weekly run failed without a log entry.** Check `~/.skill-curator/weekly-errors.txt`.
+
+## Uninstall
+
+1. Turn off the weekly run with `/skill-curator:setup`.
+2. Run `claude plugin uninstall skill-curator`.
+3. Delete `~/.skill-curator` if you no longer want the drafts, backups and history.
+
+## Development
+
+```
+python3 -m unittest discover tests
+claude plugin validate plugins/skill-curator
+```
+
+The tests use temporary folders and a fake `claude` command, so they don't touch your skills or use your plan. If you install from GitHub, increase `version` in `plugins/skill-curator/.claude-plugin/plugin.json` with each release, or existing installs won't update.
